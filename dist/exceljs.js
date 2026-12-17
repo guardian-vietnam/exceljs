@@ -33831,10 +33831,10 @@ var SHARED = '__core-js_shared__';
 var store = module.exports = globalThis[SHARED] || defineGlobalProperty(SHARED, {});
 
 (store.versions || (store.versions = [])).push({
-  version: '3.50.0',
+  version: '3.51.0',
   mode: IS_PURE ? 'pure' : 'global',
   copyright: '© 2013–2025 Denis Pushkarev (zloirock.ru), 2025–2026 CoreJS Company (core-js.io). All rights reserved.',
-  license: 'https://github.com/zloirock/core-js/blob/v3.50.0/LICENSE',
+  license: 'https://github.com/zloirock/core-js/blob/v3.51.0/LICENSE',
   source: 'https://github.com/zloirock/core-js'
 });
 
@@ -35709,48 +35709,61 @@ function objectToString(o) {
 
 },{"buffer":234}],408:[function(require,module,exports){
 (function (Buffer){(function (){
-"use strict";
+'use strict';
 
 var elliptic = require('elliptic');
 var BN = require('bn.js');
-module.exports = function createECDH(curve) {
-  return new ECDH(curve);
-};
+var isArray = Array.isArray;
 var aliases = {
-  secp256k1: {
-    name: 'secp256k1',
-    byteLength: 32
-  },
-  secp224r1: {
-    name: 'p224',
-    byteLength: 28
-  },
-  prime256v1: {
-    name: 'p256',
-    byteLength: 32
+  ed25519: {
+    byteLength: 32,
+    name: 'ed25519'
   },
   prime192v1: {
-    name: 'p192',
-    byteLength: 24
+    byteLength: 24,
+    name: 'p192'
   },
-  ed25519: {
-    name: 'ed25519',
-    byteLength: 32
+  prime256v1: {
+    byteLength: 32,
+    name: 'p256'
+  },
+  secp224r1: {
+    byteLength: 28,
+    name: 'p224'
+  },
+  secp256k1: {
+    byteLength: 32,
+    name: 'secp256k1'
   },
   secp384r1: {
-    name: 'p384',
-    byteLength: 48
+    byteLength: 48,
+    name: 'p384'
   },
   secp521r1: {
-    name: 'p521',
-    byteLength: 66
+    byteLength: 66,
+    name: 'p521'
   }
 };
 aliases.p224 = aliases.secp224r1;
-aliases.p256 = aliases.secp256r1 = aliases.prime256v1;
-aliases.p192 = aliases.secp192r1 = aliases.prime192v1;
+aliases.secp256r1 = aliases.prime256v1;
+aliases.p256 = aliases.prime256v1;
+aliases.secp192r1 = aliases.prime192v1;
+aliases.p192 = aliases.prime192v1;
 aliases.p384 = aliases.secp384r1;
 aliases.p521 = aliases.secp521r1;
+function formatReturnValue(bn, enc, len) {
+  var arr = isArray(bn) ? bn : bn.toArray();
+  var buf = new Buffer(arr);
+  if (len && buf.length < len) {
+    var zeros = new Buffer(len - buf.length);
+    zeros.fill(0);
+    buf = Buffer.concat([zeros, buf]);
+  }
+  if (!enc) {
+    return buf;
+  }
+  return buf.toString(enc);
+}
 function ECDH(curve) {
   this.curveType = aliases[curve];
   if (!this.curveType) {
@@ -35765,13 +35778,20 @@ ECDH.prototype.generateKeys = function (enc, format) {
   this.keys = this.curve.genKeyPair();
   return this.getPublicKey(enc, format);
 };
-ECDH.prototype.computeSecret = function (other, inenc, enc) {
-  inenc = inenc || 'utf8';
-  if (!Buffer.isBuffer(other)) {
-    other = new Buffer(other, inenc);
+function validPublicKey(curve, pubBuf) {
+  var key = curve.keyFromPublic(pubBuf);
+  // rejects the point at infinity, points not on the curve, and points outside the prime-order subgroup
+  var pub = key.getPublic();
+  // elliptic's Montgomery ladder wrongly reports n * (x = 0) as infinity, so that low-order point passes `validate`
+  if (!key.validate().result || curve.curve.type === 'mont' && pub.getX().isZero()) {
+    throw new Error('Public key is not valid for specified curve');
   }
-  var otherPub = this.curve.keyFromPublic(other).getPublic();
-  var out = otherPub.mul(this.keys.getPrivate()).getX();
+  return pub;
+}
+ECDH.prototype.computeSecret = function (other, inenc, enc) {
+  var otherBuf = Buffer.isBuffer(other) ? other : new Buffer(other, inenc || 'utf8');
+  var otherPub = validPublicKey(this.curve, otherBuf);
+  var out = this.keys.derive(otherPub);
   return formatReturnValue(out, enc, this.curveType.byteLength);
 };
 ECDH.prototype.getPublicKey = function (enc, format) {
@@ -35789,40 +35809,20 @@ ECDH.prototype.getPrivateKey = function (enc) {
   return formatReturnValue(this.keys.getPrivate(), enc);
 };
 ECDH.prototype.setPublicKey = function (pub, enc) {
-  enc = enc || 'utf8';
-  if (!Buffer.isBuffer(pub)) {
-    pub = new Buffer(pub, enc);
-  }
-  this.keys._importPublic(pub);
+  var pubBuf = Buffer.isBuffer(pub) ? pub : new Buffer(pub, enc || 'utf8');
+  this.keys.pub = validPublicKey(this.curve, pubBuf);
   return this;
 };
 ECDH.prototype.setPrivateKey = function (priv, enc) {
-  enc = enc || 'utf8';
-  if (!Buffer.isBuffer(priv)) {
-    priv = new Buffer(priv, enc);
-  }
-  var _priv = new BN(priv);
-  _priv = _priv.toString(16);
+  var privBuf = Buffer.isBuffer(priv) ? priv : new Buffer(priv, enc || 'utf8');
+  var privHex = new BN(privBuf).toString(16);
   this.keys = this.curve.genKeyPair();
-  this.keys._importPrivate(_priv);
+  this.keys._importPrivate(privHex);
   return this;
 };
-function formatReturnValue(bn, enc, len) {
-  if (!Array.isArray(bn)) {
-    bn = bn.toArray();
-  }
-  var buf = new Buffer(bn);
-  if (len && buf.length < len) {
-    var zeros = new Buffer(len - buf.length);
-    zeros.fill(0);
-    buf = Buffer.concat([zeros, buf]);
-  }
-  if (!enc) {
-    return buf;
-  } else {
-    return buf.toString(enc);
-  }
-}
+module.exports = function createECDH(curve) {
+  return new ECDH(curve);
+};
 
 }).call(this)}).call(this,require("buffer").Buffer)
 
@@ -52031,9 +52031,17 @@ var fixProc = require('./fixProc');
 var ciphers = require('browserify-aes');
 var pbkdf2Sync = require('pbkdf2').pbkdf2Sync;
 var Buffer = require('safe-buffer').Buffer;
+
+// the iteration count comes from unauthenticated PKCS#8 parameters, so an
+// attacker-supplied key could otherwise force unbounded PBKDF2 work before
+// decryption even fails (GHSA-4x79-9w89-pmm5); cap it like other crypto libs.
+var MAX_ITERATIONS = 10e6;
 function decrypt(data, password) {
   var salt = data.algorithm.decrypt.kde.kdeparams.salt;
   var iters = parseInt(data.algorithm.decrypt.kde.kdeparams.iters.toString(), 10);
+  if (iters !== iters || iters < 1 || iters > MAX_ITERATIONS) {
+    throw new RangeError('iteration count must be an integer between 1 and ' + MAX_ITERATIONS + ', got: ' + iters);
+  }
   var algo = aesid[data.algorithm.decrypt.cipher.algo.join('.')];
   var iv = data.algorithm.decrypt.cipher.iv;
   var cipherText = data.subjectPrivateKey;
